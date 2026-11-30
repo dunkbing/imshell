@@ -1,15 +1,19 @@
 #include "imshell/video_js.hpp"
 
 #include "imshell/embedded.hpp"
+#include "imshell/image.hpp"
 #include "imshell/video_cli.hpp"
 #include "imshell/video_effects.hpp"
 #include "imshell/video_footage.hpp"
 #include "imshell/video_scenes.hpp"
 
+#include "svg_path.hpp"
+
 #include "imgui.h"
 #include "quickjs.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -32,8 +36,10 @@ namespace imshell::video {
             bool back = false;
             uint64_t rng = 1;
             ImFont* font = nullptr;
+            std::map<std::string, ImFont*> fonts; // the named fonts of `fonts: { name: 'file.ttf' }`
             int fps = 30;
             std::map<std::string, std::unique_ptr<Footage>> footage;
+            std::map<std::string, svg::Path> paths; // flattened once per (data, scale): a function of those only, so frames stay pure
         };
         State g;
 
@@ -201,16 +207,90 @@ namespace imshell::video {
             return JS_UNDEFINED;
         }
 
+        // a property of an options object (argv[i]); the fallback when it is missing
+        double optNum(JSContext* c, JSValueConst opts, const char* key, double fallback) {
+            if (!JS_IsObject(opts)) {
+                return fallback;
+            }
+            JSValue v = JS_GetPropertyStr(c, opts, key);
+            double d = fallback;
+            if (!JS_IsUndefined(v) && !JS_IsNull(v)) {
+                JS_ToFloat64(c, &d, v);
+            }
+            JS_FreeValue(c, v);
+            return d;
+        }
+
+        std::string optStr(JSContext* c, JSValueConst opts, const char* key, const char* fallback = "") {
+            if (!JS_IsObject(opts)) {
+                return fallback;
+            }
+            JSValue v = JS_GetPropertyStr(c, opts, key);
+            std::string out = JS_IsUndefined(v) || JS_IsNull(v) ? fallback : str(c, v);
+            JS_FreeValue(c, v);
+            return out;
+        }
+
+        // the font an options object names ({ font: 'bold' }), the video's default when it names none; false after throwing for an unknown name
+        bool pickFont(JSContext* c, JSValueConst opts, const char* key, ImFont*& out) {
+            const std::string name = optStr(c, opts, key);
+            out = g.font;
+            if (name.empty() || name == "default") {
+                return true;
+            }
+            const auto it = g.fonts.find(name);
+            if (it == g.fonts.end()) {
+                JS_ThrowReferenceError(c, "no font named '%s' (the video's fonts: { ... } names them)", name.c_str());
+                return false;
+            }
+            out = it->second;
+            return true;
+        }
+
+        // text(s, x, y, size, color, { font: 'name' })
         FN(jsText) {
             const std::string s = text(c, argc, argv, 0);
-            list()->AddText(g.font, static_cast<float>(num(c, argc, argv, 3, 32.0)), ImVec2(static_cast<float>(num(c, argc, argv, 1)), static_cast<float>(num(c, argc, argv, 2))), colour(c, argc, argv, 4), s.c_str());
+            ImFont* font = nullptr;
+            if (!pickFont(c, argc > 5 ? argv[5] : JS_UNDEFINED, "font", font)) {
+                return JS_EXCEPTION;
+            }
+            list()->AddText(font, static_cast<float>(num(c, argc, argv, 3, 32.0)), ImVec2(static_cast<float>(num(c, argc, argv, 1)), static_cast<float>(num(c, argc, argv, 2))), colour(c, argc, argv, 4), s.c_str());
             return JS_UNDEFINED;
         }
 
-        // [width, height] of text(s, ..., size)
+        // ruby(base, ruby, x, y, size, color, { rubySize, gap, font, rubyFont }): furigana centred over the base text, whichever is wider;
+        // y is the top of the base line, the ruby sits above it. returns [width, height] of the base line
+        FN(jsRuby) {
+            const std::string base = text(c, argc, argv, 0), ruby = text(c, argc, argv, 1);
+            const JSValueConst opts = argc > 6 ? argv[6] : JS_UNDEFINED;
+            ImFont *baseFont = nullptr, *rubyFont = nullptr;
+            if (!pickFont(c, opts, "font", baseFont) || !pickFont(c, opts, "rubyFont", rubyFont)) {
+                return JS_EXCEPTION;
+            }
+            if (!JS_IsObject(opts) || optStr(c, opts, "rubyFont").empty()) {
+                rubyFont = baseFont;
+            }
+            const float x = static_cast<float>(num(c, argc, argv, 2)), y = static_cast<float>(num(c, argc, argv, 3)), size = static_cast<float>(num(c, argc, argv, 4, 32.0));
+            const float rubySize = static_cast<float>(optNum(c, opts, "rubySize", size * 0.45)), gap = static_cast<float>(optNum(c, opts, "gap", size * 0.05));
+            const ImVec2 b = baseFont->CalcTextSizeA(size, 1e9f, 0.f, base.c_str()), r = rubyFont->CalcTextSizeA(rubySize, 1e9f, 0.f, ruby.c_str());
+            const float width = std::max(b.x, r.x);
+            const ImU32 col = colour(c, argc, argv, 5);
+            list()->AddText(baseFont, size, ImVec2(x + (width - b.x) * 0.5f, y), col, base.c_str());
+            list()->AddText(rubyFont, rubySize, ImVec2(x + (width - r.x) * 0.5f, y - r.y - gap), col, ruby.c_str());
+            JSValue out = JS_NewArray(c);
+            JS_SetPropertyUint32(c, out, 0, JS_NewFloat64(c, width));
+            JS_SetPropertyUint32(c, out, 1, JS_NewFloat64(c, b.y));
+            return out;
+        }
+
+        // [width, height] of text(s, ..., size), in { font: 'name' } when given
         FN(jsMeasure) {
             const std::string s = text(c, argc, argv, 0);
-            const ImVec2 box = g.font->CalcTextSizeA(static_cast<float>(num(c, argc, argv, 1, 32.0)), 1e9f, 0.f, s.c_str());
+            ImFont* font = nullptr;
+            if (!pickFont(c, argc > 2 ? argv[2] : JS_UNDEFINED, "font", font)) {
+                return JS_EXCEPTION;
+            }
+            const ImVec2 box = font->CalcTextSizeA(static_cast<float>(num(c, argc, argv, 1, 32.0)), 1e9f, 0.f, s.c_str());
             JSValue out = JS_NewArray(c);
             JS_SetPropertyUint32(c, out, 0, JS_NewFloat64(c, box.x));
             JS_SetPropertyUint32(c, out, 1, JS_NewFloat64(c, box.y));
@@ -299,6 +379,113 @@ namespace imshell::video {
             }
             JS_FreeValue(c, result);
             return JS_UNDEFINED;
+        }
+
+        // the flattened path for (d, scale), cached: the same inputs give the same points on every frame, played or sought
+        const svg::Path* flattened(JSContext* c, const std::string& d, float scale) {
+            const std::string key = d + '|' + std::to_string(scale);
+            auto it = g.paths.find(key);
+            if (it == g.paths.end()) {
+                svg::Path p;
+                std::string error;
+                if (!svg::flatten(d, scale, p, error)) {
+                    JS_ThrowTypeError(c, "bad path data: %s", error.c_str());
+                    return nullptr;
+                }
+                it = g.paths.emplace(key, std::move(p)).first;
+            }
+            return &it->second;
+        }
+
+        // path(d, { x, y, scale, color, width, widths, trim: [from, to], jitter, seed }): an svg path's stroke with round caps and joins.
+        // x, y and scale place the path's own units (a 109 unit viewBox at scale 6 is 654 px); width and widths are in output pixels;
+        // trim draws that part of the arc length (0..1), so a stroke can be revealed; widths [a, b, c] taper along the whole path;
+        // jitter 0..1 wobbles width and line smoothly, from `seed`. Opaque colours: the stroke is made of overlapping pieces
+        FN(jsPath) {
+            const JSValueConst opts = argc > 1 ? argv[1] : JS_UNDEFINED;
+            const std::string d = text(c, argc, argv, 0);
+            const float scale = static_cast<float>(optNum(c, opts, "scale", 1.0));
+            const svg::Path* path = flattened(c, d, scale);
+            if (!path) {
+                return JS_EXCEPTION;
+            }
+            svg::Stroke stroke;
+            stroke.width = static_cast<float>(optNum(c, opts, "width", 4.0));
+            stroke.jitter = static_cast<float>(optNum(c, opts, "jitter", 0.0));
+            stroke.seed = static_cast<int>(optNum(c, opts, "seed", 0.0));
+            if (JS_IsObject(opts)) {
+                JSValue trim = JS_GetPropertyStr(c, opts, "trim");
+                if (JS_IsArray(trim)) {
+                    const Range r = range(c, trim);
+                    stroke.t0 = r.from;
+                    stroke.t1 = r.to;
+                }
+                JS_FreeValue(c, trim);
+                JSValue widths = JS_GetPropertyStr(c, opts, "widths");
+                for (uint32_t i = 0; JS_IsArray(widths); ++i) {
+                    JSValue w = JS_GetPropertyUint32(c, widths, i);
+                    if (JS_IsUndefined(w)) {
+                        break;
+                    }
+                    double v = 0;
+                    JS_ToFloat64(c, &v, w);
+                    stroke.widths.push_back(static_cast<float>(v));
+                    JS_FreeValue(c, w);
+                }
+                JS_FreeValue(c, widths);
+            }
+            JSValue color = JS_IsObject(opts) ? JS_GetPropertyStr(c, opts, "color") : JS_UNDEFINED;
+            const ImU32 col = JS_IsUndefined(color) ? colour(c, 0, nullptr, 0) : colour(c, 1, &color, 0);
+            JS_FreeValue(c, color);
+            const float ox = static_cast<float>(optNum(c, opts, "x", 0.0)), oy = static_cast<float>(optNum(c, opts, "y", 0.0));
+            ImDrawList* dl = list();
+            for (const svg::Run& run : svg::ribbon(*path, stroke)) {
+                for (size_t i = 0; i < run.p.size(); ++i) {
+                    const ImVec2 a(ox + run.p[i].x, oy + run.p[i].y);
+                    dl->AddCircleFilled(a, run.r[i], col);
+                    if (i == 0) {
+                        continue;
+                    }
+                    const ImVec2 b(ox + run.p[i - 1].x, oy + run.p[i - 1].y);
+                    const float dx = a.x - b.x, dy = a.y - b.y, len = std::sqrt(dx * dx + dy * dy);
+                    if (len < 1e-4f) {
+                        continue;
+                    }
+                    const float nx = -dy / len, ny = dx / len; // the quad between two circles
+                    ImVec2 quad[4] = {ImVec2(b.x + nx * run.r[i - 1], b.y + ny * run.r[i - 1]), ImVec2(a.x + nx * run.r[i], a.y + ny * run.r[i]),
+                                      ImVec2(a.x - nx * run.r[i], a.y - ny * run.r[i]), ImVec2(b.x - nx * run.r[i - 1], b.y - ny * run.r[i - 1])};
+                    // ImGui's anti-aliased fill wants clockwise on screen
+                    if ((quad[2].x - quad[1].x) * (quad[1].y - quad[0].y) - (quad[1].x - quad[0].x) * (quad[2].y - quad[1].y) <= 0.f) {
+                        std::swap(quad[0], quad[3]);
+                        std::swap(quad[1], quad[2]);
+                    }
+                    dl->AddConvexPolyFilled(quad, 4, col);
+                }
+            }
+            return JS_UNDEFINED;
+        }
+
+        // pathLength(d, { scale }): the arc length in output pixels
+        FN(jsPathLength) {
+            const svg::Path* path = flattened(c, text(c, argc, argv, 0), static_cast<float>(optNum(c, argc > 1 ? argv[1] : JS_UNDEFINED, "scale", 1.0)));
+            return path ? JS_NewFloat64(c, path->length) : JS_EXCEPTION;
+        }
+
+        // pathAt(d, t, { x, y, scale }): { x, y, tx, ty, angle } at fraction t of the arc length: a brush tip that follows a reveal
+        FN(jsPathAt) {
+            const JSValueConst opts = argc > 2 ? argv[2] : JS_UNDEFINED;
+            const svg::Path* path = flattened(c, text(c, argc, argv, 0), static_cast<float>(optNum(c, opts, "scale", 1.0)));
+            if (!path) {
+                return JS_EXCEPTION;
+            }
+            const svg::Sample s = svg::at(*path, static_cast<float>(num(c, argc, argv, 1)));
+            JSValue o = JS_NewObject(c);
+            JS_SetPropertyStr(c, o, "x", JS_NewFloat64(c, optNum(c, opts, "x", 0.0) + s.p.x));
+            JS_SetPropertyStr(c, o, "y", JS_NewFloat64(c, optNum(c, opts, "y", 0.0) + s.p.y));
+            JS_SetPropertyStr(c, o, "tx", JS_NewFloat64(c, s.tangent.x));
+            JS_SetPropertyStr(c, o, "ty", JS_NewFloat64(c, s.tangent.y));
+            JS_SetPropertyStr(c, o, "angle", JS_NewFloat64(c, std::atan2(s.tangent.y, s.tangent.x)));
+            return o;
         }
 
         // window(name, x, y, w, h, () => { label(...); button(...); progress(...) }): a real ImGui window, drawn in the theme
@@ -414,11 +601,35 @@ namespace imshell::video {
         struct Post {
             std::string effect;
             std::map<std::string, double> p;
+            std::map<std::string, std::string> s; // string parameters: image, fit
             double get(const char* k, double fallback) const {
                 auto it = p.find(k);
                 return it == p.end() ? fallback : it->second;
             }
         };
+
+        // a picture decoded once to rgba for the multiply effect (imshell::LoadTexture hands the pixels to the callback)
+        const Image* texture(const std::string& path) {
+            static std::map<std::string, Image> cache;
+            auto it = cache.find(path);
+            if (it == cache.end()) {
+                Image img;
+                std::ifstream in(path, std::ios::binary);
+                const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                imshell::LoadTexture(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), [&img](const uint8_t* rgba, int w, int h) {
+                    img.width = w;
+                    img.height = h;
+                    img.rgba.assign(rgba, rgba + static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+                    return ImTextureID{1}; // not a texture: only the pixels are wanted
+                });
+                if (img.width == 0) {
+                    std::fprintf(stderr, "error: multiply: cannot read image %s\n", path.c_str());
+                    std::exit(1);
+                }
+                it = cache.emplace(path, std::move(img)).first;
+            }
+            return &it->second;
+        }
 
         void applyPost(const std::vector<Post>& posts, const Frame& f, Image& image) {
             for (const Post& e : posts) {
@@ -429,6 +640,7 @@ namespace imshell::video {
                 else if (e.effect == "blur") Blur(image, static_cast<float>(e.get("radius", 0.01)));
                 else if (e.effect == "chromatic") Chromatic(image, static_cast<float>(e.get("shift", 0.004)));
                 else if (e.effect == "pixelate") Pixelate(image, static_cast<float>(e.get("cell", 0.01)));
+                else if (e.effect == "multiply") Multiply(image, *texture(e.s.at("image")), static_cast<float>(e.get("opacity", 1)), e.s.count("fit") && e.s.at("fit") == "stretch" ? 1 : e.s.count("fit") && e.s.at("fit") == "tile" ? 2 : 0);
             }
         }
 
@@ -440,7 +652,7 @@ namespace imshell::video {
             "          draw(f) { ... },                       // f: index, frames, fps, width, height, time (s), position (the frame number the motion helpers take; inside a scene it counts from the scene's own start, like index), progress (0..1)\n"
             "          scenes: [{ name, frames, overlap, crossfade, draw(f) }],   // instead of frames/draw: scenes crossfade over `overlap` frames (crossfade: false fades both, for scenes with no background); f.index and f.position count from the scene's start\n"
             "          audio: [{ path, start, offset, duration, volume, fadeIn, fadeOut }],   // silentAudio: true writes a silent track when there is none (App Store previews need one)\n"
-            "          post: [{ effect: 'glow', threshold, radius, intensity }, 'grade' brightness contrast saturation gamma, 'vignette' strength radius,\n"
+            "          post: [{ effect: 'glow', threshold, radius, intensity }, 'multiply' image opacity fit ('cover' | 'stretch' | 'tile': a paper or grain png times the frame), 'grade' brightness contrast saturation gamma, 'vignette' strength radius,\n"
             "                 'grain' amount, 'blur' radius, 'chromatic' shift, 'pixelate' cell],   // sizes are fractions of the height\n"
             "          font: 'path/to/font.ttf' })             // the default is JetBrains Mono\n"
             "\n"
@@ -449,6 +661,10 @@ namespace imshell::video {
             "  ring(x, y, r, color, thickness)  line(x1, y1, x2, y2, color, thickness)  text(s, x, y, size, color)  measure(s, size) -> [w, h]\n"
             "  gradientRect(x, y, w, h, fromColor, toColor, 'v'|'h')  shadow(x, y, w, h, rounding, blur, color)  clip(x, y, w, h, () => { ... })   // clip cuts what the callback draws, e.g. an image panning in a frame\n"
             "  image(path, x, y, w, h, rounding, mode, videoSeconds, alpha, u0, v0, u1, v1)   png/jpeg (decoded once, cached for the run) or a video frame; alpha 0..1 crossfades two shots; u0..v1 (fractions) crop to a part of the picture, drawn with the rounded corners: a camera zoom\n"
+            "  path(d, { x, y, scale, color, width, widths: [a, b, c], trim: [from, to], jitter, seed })   an svg path's stroke (M L H V C S Q T Z, absolute or relative; no arcs), round caps and joins. x, y, scale place its own units; width(s) are output px; trim draws that part of the arc length (0..1) to reveal a stroke; widths taper along the whole path; jitter 0..1 wobbles it, seeded. Use opaque colours\n"
+            "  pathLength(d, { scale }) -> px   pathAt(d, t, { x, y, scale }) -> { x, y, tx, ty, angle } at fraction t of the arc length (a brush tip following a reveal)\n"
+            "  text(s, x, y, size, color, { font: 'name' })  measure(s, size, { font })  ruby(base, ruby, x, y, size, color, { rubySize, gap, font, rubyFont }) -> [w, h]: furigana centred over the base (y = top of the base line)\n"
+            "  fonts: { name: 'file.ttf' } in video({ ... }) names more fonts; --data file.json makes the parsed file the global `data`\n"
             "widgets, drawn in the real ImGui theme: window(name, x, y, w, h, () => { label(s); button(s); checkbox(s, on); progress(0..1); separator(); sameLine(); })\n"
             "motion: interpolate(f.position, [inFrom, inTo], [outFrom, outTo], 'linear'|'in'|'out'|'inOut'|'back')\n"
             "        spring(f.position, f.fps, from, to, startFrame)  springIn(f.position, f.fps, from, to, startFrame, frames)\n"
@@ -498,6 +714,10 @@ namespace imshell::video {
         define("text", jsText, 5);
         define("measure", jsMeasure, 2);
         define("image", jsImage, 8);
+        define("path", jsPath, 2);
+        define("pathLength", jsPathLength, 2);
+        define("pathAt", jsPathAt, 3);
+        define("ruby", jsRuby, 7);
         define("interpolate", jsInterpolate, 4);
         define("spring", jsSpring, 5);
         define("springIn", jsSpringIn, 6);
@@ -538,6 +758,25 @@ namespace imshell::video {
             }
             JSValue global2 = JS_GetGlobalObject(g.ctx);
             JS_SetPropertyStr(g.ctx, global2, "args", args);
+            // --data file.json: the parsed file is the global `data` ({} without the flag), so a template needs no concatenated data script
+            JSValue data = JS_NewObject(g.ctx);
+            for (int i = 2; i + 1 < argc; ++i) {
+                if (std::strcmp(argv[i], "--data") == 0) {
+                    std::ifstream in(argv[i + 1], std::ios::binary);
+                    if (!in) {
+                        std::fprintf(stderr, "--data: cannot read %s\n", argv[i + 1]);
+                        return 1;
+                    }
+                    std::stringstream json;
+                    json << in.rdbuf();
+                    JS_FreeValue(g.ctx, data);
+                    data = JS_ParseJSON(g.ctx, json.str().c_str(), json.str().size(), argv[i + 1]);
+                    if (JS_IsException(data)) {
+                        fail(g.ctx);
+                    }
+                }
+            }
+            JS_SetPropertyStr(g.ctx, global2, "data", data);
             JS_FreeValue(g.ctx, global2);
         }
 
@@ -591,7 +830,24 @@ namespace imshell::video {
         }
 
         const std::string fontFile = string(g.config, "font");
-        comp.setup = [fontFile] {
+        // fonts: { name: 'file.ttf' }, picked per call with { font: 'name' }
+        std::vector<std::pair<std::string, std::string>> namedFonts;
+        {
+            JSValue fonts = JS_GetPropertyStr(g.ctx, g.config, "fonts");
+            JSPropertyEnum* props = nullptr;
+            uint32_t count = 0;
+            if (JS_IsObject(fonts) && JS_GetOwnPropertyNames(g.ctx, &props, &count, fonts, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) == 0) {
+                for (uint32_t i = 0; i < count; ++i) {
+                    const char* name = JS_AtomToCString(g.ctx, props[i].atom);
+                    namedFonts.emplace_back(name, string(fonts, name));
+                    JS_FreeCString(g.ctx, name);
+                    JS_FreeAtom(g.ctx, props[i].atom);
+                }
+                js_free(g.ctx, props);
+            }
+            JS_FreeValue(g.ctx, fonts);
+        }
+        comp.setup = [fontFile, namedFonts] {
             ImGuiIO& io = ImGui::GetIO();
             io.Fonts->TexGlyphPadding = 3; // glyphs packed in a different order sample their neighbours' edge pixels differently
             if (!fontFile.empty()) {
@@ -604,6 +860,14 @@ namespace imshell::video {
             if (!g.font) {
                 std::fprintf(stderr, "error: font could not be loaded (%s)\n", fontFile.empty() ? "embedded" : fontFile.c_str());
                 std::exit(1);
+            }
+            for (const auto& [name, file] : namedFonts) {
+                ImFont* font = io.Fonts->AddFontFromFileTTF(file.c_str(), 0.f);
+                if (!font) {
+                    std::fprintf(stderr, "error: font '%s' could not be loaded (%s)\n", name.c_str(), file.c_str());
+                    std::exit(1);
+                }
+                g.fonts[name] = font;
             }
         };
 
@@ -635,7 +899,20 @@ namespace imshell::video {
             }
             Post p;
             p.effect = string(e, "effect");
-            for (const char* key : {"threshold", "radius", "intensity", "brightness", "contrast", "saturation", "gamma", "strength", "amount", "shift", "cell"}) {
+            for (const char* key : {"image", "fit"}) {
+                const std::string value = string(e, key);
+                if (!value.empty()) {
+                    p.s[key] = value;
+                }
+            }
+            if (p.effect == "multiply") {
+                if (!p.s.count("image")) {
+                    std::fprintf(stderr, "error: post effect 'multiply' needs image: 'file.png'\n");
+                    return 1;
+                }
+                texture(p.s["image"]); // read now, so a missing file stops before the first frame
+            }
+            for (const char* key : {"threshold", "radius", "intensity", "brightness", "contrast", "saturation", "gamma", "strength", "amount", "shift", "cell", "opacity"}) {
                 JSValue v = JS_GetPropertyStr(g.ctx, e, key);
                 if (!JS_IsUndefined(v)) {
                     p.p[key] = number(e, key, 0.0);

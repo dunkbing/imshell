@@ -99,6 +99,53 @@ namespace imshell::video {
         });
     }
 
+    // multiplies the frame by a texture (paper, grain, a vignette picture): the frame times the texture, mixed in by `opacity` (0..1) and
+    // by the texture's own alpha, so white leaves it alone and dark darkens. `fit` 0 = cover (keeps the aspect, crops), 1 = stretch,
+    // 2 = tile at the texture's size. sampled bilinearly; the same texture and frame give the same pixels on every machine
+    inline void Multiply(Image& image, const Image& texture, float opacity = 1.f, int fit = 0) {
+        if (texture.width <= 0 || texture.height <= 0 || image.width <= 0) {
+            return;
+        }
+        const float tw = static_cast<float>(texture.width), th = static_cast<float>(texture.height);
+        float sx = tw / static_cast<float>(image.width), sy = th / static_cast<float>(image.height); // texels per pixel
+        float ox = 0.f, oy = 0.f;
+        if (fit == 0) {
+            const float s = std::min(sx, sy);
+            ox = (tw - s * static_cast<float>(image.width)) * 0.5f;
+            oy = (th - s * static_cast<float>(image.height)) * 0.5f;
+            sx = sy = s;
+        } else if (fit == 2) {
+            sx = sy = 1.f;
+        }
+        effects_detail::parallelFor(image.height, [&](int firstRow, int lastRow) {
+          for (int y = firstRow; y < lastRow; ++y) {
+            for (int x = 0; x < image.width; ++x) {
+                float u = ox + (static_cast<float>(x) + 0.5f) * sx - 0.5f, v = oy + (static_cast<float>(y) + 0.5f) * sy - 0.5f;
+                if (fit == 2) {
+                    u = std::fmod(u, tw);
+                    v = std::fmod(v, th);
+                }
+                const int x0 = static_cast<int>(std::floor(u)), y0 = static_cast<int>(std::floor(v));
+                const float fx = u - static_cast<float>(x0), fy = v - static_cast<float>(y0);
+                auto texel = [&](int tx, int ty, int c) {
+                    tx = fit == 2 ? ((tx % texture.width) + texture.width) % texture.width : std::clamp(tx, 0, texture.width - 1);
+                    ty = fit == 2 ? ((ty % texture.height) + texture.height) % texture.height : std::clamp(ty, 0, texture.height - 1);
+                    return static_cast<float>(texture.rgba[(static_cast<size_t>(ty) * texture.width + tx) * 4 + c]);
+                };
+                float m[4];
+                for (int c = 0; c < 4; ++c) {
+                    m[c] = (texel(x0, y0, c) * (1.f - fx) + texel(x0 + 1, y0, c) * fx) * (1.f - fy) + (texel(x0, y0 + 1, c) * (1.f - fx) + texel(x0 + 1, y0 + 1, c) * fx) * fy;
+                }
+                const float k = std::clamp(opacity, 0.f, 1.f) * m[3] / 255.f;
+                unsigned char* p = &image.rgba[(static_cast<size_t>(y) * image.width + x) * 4];
+                for (int c = 0; c < 3; ++c) {
+                    p[c] = effects_detail::clamp8(p[c] * (1.f - k) + p[c] * (m[c] / 255.f) * k);
+                }
+            }
+          }
+        });
+    }
+
     // film grain: noise of `amount` (0..1 of full scale) from a hash of the pixel and `seed`, so the same seed gives the same grain.
     // pass the frame index as the seed for grain that moves, a constant for grain that sits still
     inline void Grain(Image& image, float amount = 0.05f, uint32_t seed = 0) {
