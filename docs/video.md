@@ -247,7 +247,7 @@ Fonts are read as the frames need them (glyphs are baked on first use), so a CJK
 `ruby(base, ruby, x, y, size, color, { rubySize, gap, font, rubyFont })` draws furigana centred over the base text (or the base centred under a wider ruby), with `y` the top of the base line, and returns the `[width, height]` of the base.
 `--data file.json` on any command makes the parsed file the global `data` (`{}` without it), so a template does not need its data concatenated into the script.
 The post effect `{ effect: 'multiply', image: 'paper.png', opacity: 0.6, fit: 'cover' | 'stretch' | 'tile' }` multiplies the finished frame by a picture (paper, grain, a vignette), mixed by the opacity and the picture's own alpha: white leaves the frame alone, dark darkens it.
-It is a CPU pass like the other effects, about 0.6 ms per 1080p frame, and identical on every machine.
+It is a CPU pass like the other effects, under 1 ms per 1080x1920 frame in every fit, and identical on every machine.
 `onion -n 8` lays frames of a range over each other on their median background, so a movement's path and easing show in one picture.
 `silentAudio: true` (or `render --silent-audio`) writes a silent stereo AAC track when a scene has no sound: an App Store preview is refused without one.
 `verify` ignores a one level (1/255) difference per channel, which is the GPU rounding a few edge pixels between a long-running context and a fresh one, and reports the largest difference of any pixels beyond that.
