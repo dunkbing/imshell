@@ -2,6 +2,7 @@
 #include "imshell/app.hpp"
 #include "../frame_skip.hpp"
 #include "../glfw_loop.hpp"
+#include "../ime.hpp"
 #include "imgui_impl_glfw.h"
 #include "imgui_internal.h"
 #include "metal_backend.hpp"
@@ -74,6 +75,7 @@ namespace imshell {
                 if (ImGui::IsKeyDown(m.key) && !(flags & m.flag)) {
                     io.AddKeyEvent(m.key, false);
                     std::fprintf(stderr, "imshell: released stuck %s\n", m.name);
+                    imshell::detail::inputNote("key.stuck", std::string(m.name) + " held-in-imgui, up-in-os");
                 }
             }
             static const struct {
@@ -94,6 +96,7 @@ namespace imshell {
                 io.AddKeyEvent(key, false);
                 gForced[glfwKey] = true;
                 std::fprintf(stderr, "imshell: released stuck key %d\n", glfwKey);
+                imshell::detail::inputNote("key.stuck", "glfw-key=" + std::to_string(glfwKey) + " held-in-imgui, up-in-os");
             };
             for (const auto& n : named)
                 check(n.glfw, n.key);

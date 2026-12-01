@@ -164,3 +164,18 @@ namespace imshell {
         return static_cast<TextKind>(gKinds.GetInt(g.ActiveId, static_cast<int>(TextKind::Code)));
     }
 } // namespace imshell
+
+namespace imshell {
+    namespace {
+        InputDiagnostics gInputSink = nullptr;
+    }
+    void SetInputDiagnostics(InputDiagnostics sink) {
+        gInputSink = sink;
+    }
+    namespace detail {
+        void inputNote(const char* what, const std::string& detail) {
+            if (gInputSink)
+                gInputSink(what, detail.c_str());
+        }
+    } // namespace detail
+} // namespace imshell

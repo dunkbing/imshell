@@ -22,3 +22,12 @@ namespace imshell {
     // the active field's kind
     TextKind ActiveTextKind();
 } // namespace imshell
+
+namespace imshell {
+    // where the keyboard and input method path says what it does that is hard to see from a frame: a
+    // composition starting or ending, the window gaining or losing the key, a held key that the
+    // system no longer holds, a return the input method took. `what` is a short name, `detail` a
+    // line of key=value. one sink for the app (the trace log); null (the default) says nothing
+    using InputDiagnostics = void (*)(const char* what, const char* detail);
+    void SetInputDiagnostics(InputDiagnostics sink);
+} // namespace imshell

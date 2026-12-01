@@ -31,3 +31,8 @@ namespace imshell::detail {
         bool trace(); // IMSHELL_IME_TRACE=1: log what the ime sends, to stderr
     } // namespace ime
 } // namespace imshell::detail
+
+namespace imshell::detail {
+    // to the app's sink (SetInputDiagnostics), when there is one
+    void inputNote(const char* what, const std::string& detail);
+} // namespace imshell::detail
