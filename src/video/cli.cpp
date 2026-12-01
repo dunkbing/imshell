@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,13 @@
 #include <filesystem>
 #include <map>
 #include <sstream>
+#if defined(_WIN32)
+#include <io.h>
+#define isatty _isatty
+#else
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
 
 namespace imshell::video {
     namespace {
@@ -114,7 +122,7 @@ namespace imshell::video {
         };
 
         Args parse(int argc, char** argv, int from) {
-            static const char* const booleans[] = {"--json", "--draft", "--ffmpeg", "--paused", "--help", "--no-pops", "--images", "--transparent"};
+            static const char* const booleans[] = {"--json", "--draft", "--ffmpeg", "--paused", "--help", "--no-pops", "--images", "--transparent", "--silent-audio"};
             Args args;
             for (int i = from; i < argc; ++i) {
                 const std::string a = argv[i];
@@ -132,6 +140,7 @@ namespace imshell::video {
         Composition scaled(const Composition& comp, const Args& args) {
             Composition out = comp;
             out.transparent = out.transparent || args.has("--transparent");
+            out.silentAudio = out.silentAudio || args.has("--silent-audio");
             const double factor = args.has("--draft") ? 0.5 : args.num("--scale", 1.0);
             if (factor > 0.0 && factor != 1.0) {
                 out.width = std::max(2, static_cast<int>(std::lround(comp.width * factor / 2.0)) * 2);
@@ -273,12 +282,15 @@ namespace imshell::video {
                          "                                    full size pngs (frame_<n>.png); a crop is shown zoomed\n"
                          "  strip [RANGE | TIMES] [-n 12] [--columns 4] [--width 480] [-o strip.png]\n"
                          "                                    a contact sheet, each cell labelled with its frame\n"
-                         "  render [RANGE] [-o out.mp4] [--draft] [--scale F] [--ffmpeg] [--codec h264|hevc|vp9|prores] [--bitrate KBPS] [--crf N] [--images] [--transparent]\n"
+                         "  render [RANGE] [-o out.mp4] [--draft] [--scale F] [--ffmpeg] [--codec h264|hevc|vp9|prores] [--bitrate KBPS] [--crf N] [--images] [--transparent] [--silent-audio]\n"
                          "                                    encode (--draft: half size; a codec, bitrate or crf other than the default, or --ffmpeg, uses the ffmpeg binary;\n"
                          "                                    the extension picks the container: .mp4, .webm, .mov; --images: -o is a folder of frame_000000.png;\n"
-                         "                                    --transparent: clear to transparent, for prores .mov, vp9 .webm or --images)\n"
+                         "                                    --transparent: clear to transparent, for prores .mov, vp9 .webm or --images; --silent-audio: a silent stereo aac track\n"
+                         "                                    when the scene has no sound, which an App Store preview needs)\n"
+                         "  onion [RANGE] -n N [-o onion.png] frames laid over each other, to see a movement's path and easing\n"
                          "  preview [TIME] [--paused]         the real-time window\n"
                          "  verify [RANGE]                    playing in order and seeking must give the same pictures\n"
+                         "  bench [RANGE] [--runs 3]          frames per second of drawing alone and of a render to mp4, best of the runs, and peak memory\n"
                          "  inspect [RANGE] [--no-pops] [--fail-on warning]\n"
                          "                                    windows cut off by the canvas, blank frames, pops between frames (exit 2 on errors)\n"
                          "  audio analyze [RANGE]             loudness, peaks, clipping and silence of the mix (exit 2 on clipping)\n"
@@ -378,6 +390,65 @@ namespace imshell::video {
             return 0;
         }
 
+        // onion [RANGE] -n N [-o onion.png]: N frames of the range laid over each other, the last one strongest, so a movement's path and
+        // easing show in one picture (spacing between the ghosts is speed: close = slow, far = fast)
+        int onion(const Composition& comp, const Args& args) {
+            int from = 0, to = comp.frames;
+            if (args.positional.size() >= 2 && !parseRange(comp, args.positional[1], from, to)) {
+                std::fprintf(stderr, "not a range: %s\n", args.positional[1].c_str());
+                return 1;
+            }
+            const std::vector<int> frames = spread(from, to, std::max(2, static_cast<int>(args.num("-n", 8))));
+            std::vector<Image> shots;
+            for (int index : frames) {
+                std::string error;
+                shots.push_back(RenderFrame(comp, index, &error));
+                if (shots.back().width == 0) {
+                    std::fprintf(stderr, "frame %d failed: %s\n", index, error.c_str());
+                    return 1;
+                }
+            }
+            // the background is the per-channel median of the frames; every frame is laid over it where it differs, the last at full strength
+            Image last = shots[0];
+            Image bg;
+            std::vector<unsigned char> column(shots.size());
+            for (size_t k = 0; k < last.rgba.size(); ++k) {
+                if (k % 4 == 3) {
+                    continue;
+                }
+                for (size_t i = 0; i < shots.size(); ++i) {
+                    column[i] = shots[i].rgba[k];
+                }
+                std::nth_element(column.begin(), column.begin() + static_cast<long>(column.size() / 2), column.end());
+                last.rgba[k] = column[column.size() / 2];
+                if (bg.rgba.empty()) {
+                    bg = last;
+                }
+                bg.rgba[k] = last.rgba[k];
+            }
+            for (size_t i = 0; i < shots.size(); ++i) {
+                const float a = i + 1 == shots.size() ? 1.f : 0.6f;
+                for (size_t k = 0; k + 3 < last.rgba.size(); k += 4) {
+                    int away = 0;
+                    for (int c = 0; c < 3; ++c) {
+                        away = std::max(away, std::abs(static_cast<int>(shots[i].rgba[k + c]) - static_cast<int>(bg.rgba[k + c])));
+                    }
+                    if (away > 12) {
+                        for (int c = 0; c < 3; ++c) {
+                            last.rgba[k + c] = static_cast<unsigned char>(static_cast<float>(last.rgba[k + c]) * (1.f - a) + static_cast<float>(shots[i].rgba[k + c]) * a + 0.5f);
+                        }
+                    }
+                }
+            }
+            const std::string path = args.get("-o", "onion.png");
+            if (!SavePng(last, path)) {
+                std::fprintf(stderr, "could not write %s\n", path.c_str());
+                return 1;
+            }
+            std::printf("%s\n", path.c_str());
+            return 0;
+        }
+
         int strip(const Composition& comp, const Args& args) {
             std::vector<int> frames;
             int from = 0, to = comp.frames;
@@ -457,7 +528,9 @@ namespace imshell::video {
                 std::string error;
                 int written = 0;
                 options.progress = [](int done, int total) {
-                    std::fprintf(stderr, "\r%d / %d", done, total);
+                    if (isatty(2)) { // a counter with no newlines floods captured output
+                        std::fprintf(stderr, "\r%d / %d", done, total);
+                    }
                     return true;
                 };
                 const bool played = Frames(comp, options, [&](int n, const Image& image) {
@@ -478,7 +551,9 @@ namespace imshell::video {
                 options.encoder = Encoder::Ffmpeg;
             }
             options.progress = [](int done, int total) {
-                std::fprintf(stderr, "\r%d / %d", done, total);
+                if (isatty(2)) {
+                    std::fprintf(stderr, "\r%d / %d", done, total);
+                }
                 return true;
             };
             const std::string path = args.get("-o", "out.mp4");
@@ -507,6 +582,72 @@ namespace imshell::video {
             }
             options.closeAfter = args.num("--close", 0.0);
             Preview(comp, options);
+            return 0;
+        }
+
+        // frames per second of drawing alone (Frames: draw, rasterize, read back) and of a whole render to a file, best of --runs
+        int bench(const Composition& comp, const Args& args) {
+            int from = 0, to = comp.frames;
+            if (args.positional.size() >= 2 && !parseRange(comp, args.positional[1], from, to)) {
+                std::fprintf(stderr, "not a range: %s\n", args.positional[1].c_str());
+                return 1;
+            }
+            const int runs = std::max(1, static_cast<int>(args.num("--runs", 3)));
+            Options options;
+            options.from = from;
+            options.to = to;
+            const int frames = to - from;
+            double drawBest = 1e30, encodeBest = 1e30;
+            long long bytes = 0;
+            const std::string path = (std::filesystem::temp_directory_path() / "imshell_bench.mp4").string();
+            std::string error;
+            auto seconds = [](std::chrono::steady_clock::time_point since) {
+                return std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count();
+            };
+            Frames(comp, options, [](int, const Image&) { return true; }, &error); // warm up: fonts, the first texture uploads, the encoder's first start
+            for (int r = 0; r < runs; ++r) {
+                auto began = std::chrono::steady_clock::now();
+                if (!Frames(comp, options, [](int, const Image&) { return true; }, &error)) {
+                    std::fprintf(stderr, "failed: %s\n", error.c_str());
+                    return 1;
+                }
+                drawBest = std::min(drawBest, seconds(began));
+                began = std::chrono::steady_clock::now();
+                if (!RenderVideo(comp, path, options, &error)) {
+                    std::fprintf(stderr, "failed: %s\n", error.c_str());
+                    return 1;
+                }
+                encodeBest = std::min(encodeBest, seconds(began));
+                std::error_code ec;
+                bytes = static_cast<long long>(std::filesystem::file_size(path, ec));
+            }
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+            double peakMb = 0.0;
+#if !defined(_WIN32)
+            rusage usage{};
+            if (getrusage(RUSAGE_SELF, &usage) == 0) {
+#if defined(__APPLE__)
+                peakMb = static_cast<double>(usage.ru_maxrss) / (1024.0 * 1024.0);
+#else
+                peakMb = static_cast<double>(usage.ru_maxrss) / 1024.0;
+#endif
+            }
+#endif
+            const double video = static_cast<double>(frames) / comp.fps;
+            if (args.has("--json")) {
+                std::printf("{\"width\":%d,\"height\":%d,\"fps\":%d,\"frames\":%d,\"runs\":%d,\"draw_seconds\":%.4f,\"draw_fps\":%.2f,\"render_seconds\":%.4f,"
+                            "\"render_fps\":%.2f,\"realtime\":%.2f,\"file_bytes\":%lld,\"peak_rss_mb\":%.1f}\n",
+                            comp.width, comp.height, comp.fps, frames, runs, drawBest, frames / drawBest, encodeBest, frames / encodeBest, video / encodeBest, bytes, peakMb);
+            } else {
+                std::printf("%dx%d at %d fps, %d frames (%.1f s of video), best of %d\n", comp.width, comp.height, comp.fps, frames, video, runs);
+                std::printf("  draw only     %7.2f s  %8.1f frames/s  %6.2f ms/frame\n", drawBest, frames / drawBest, 1000.0 * drawBest / frames);
+                std::printf("  render to mp4 %7.2f s  %8.1f frames/s  %6.2f ms/frame  %.1fx real time, %.1f MB\n", encodeBest, frames / encodeBest, 1000.0 * encodeBest / frames,
+                            video / encodeBest, static_cast<double>(bytes) / 1e6);
+                if (peakMb > 0.0) {
+                    std::printf("  peak memory   %.0f MB\n", peakMb);
+                }
+            }
             return 0;
         }
 
@@ -745,6 +886,9 @@ namespace imshell::video {
         if (command == "frame") {
             return frameCommand(sized, args);
         }
+        if (command == "onion") {
+            return onion(sized, args);
+        }
         if (command == "strip") {
             return strip(sized, args);
         }
@@ -759,6 +903,9 @@ namespace imshell::video {
         }
         if (command == "audio") {
             return audioCommand(sized, args);
+        }
+        if (command == "bench") {
+            return bench(sized, args);
         }
         if (command == "verify") {
             return verify(sized, args);

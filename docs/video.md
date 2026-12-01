@@ -1,8 +1,33 @@
 # Video
 
 `imshell::video` renders Dear ImGui to a video file with no window: a composition says how big, how fast and how long it is, and a function draws frame N.
-It is optional, in its own target, `imshell::video`, and it is a design only for now: nothing here is built yet.
+It is optional, in its own target, `imshell::video`, and builds on macOS, Linux and Windows.
 The model is the one fframes and mygo's render plugin share: a frame is a pure function of its number, so a render is fast, repeatable and easy for an agent to write.
+
+Demos, each a script and one command, are on the [video demos](video-demos.md) page; the scripts are in `examples/video/script/`. `image(..., u0, v0, u1, v1)` crops footage (a camera zoom), `dearsql-screen.track.js` is a recorded mouse joined to its script with `cat`.
+
+
+## Quick start
+
+`scripts/new-video NAME` checks the tools (and says what to install), copies `examples/video/starter/` (a `CMakeLists.txt` and a `main.cpp`, a 4 s title card) and builds it. By hand:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DIMSHELL_DIR=/path/to/imshell # a C++20 compiler and CMake; glfw is fetched, Linux also needs ffmpeg
+cmake --build build
+./build/starter timeline                      # the scenes and their times, no pixels
+./build/starter strip all -n 12 -o strip.png  # a contact sheet to look at
+./build/starter inspect all && ./build/starter verify
+./build/starter render -o out.mp4
+```
+
+The project's CMake is six lines: set `IMSHELL_FILE_DIALOGS` OFF, `add_subdirectory` imshell, glob `${IMSHELL_IMGUI_DIR}/imgui*.cpp`, link `imshell::video`.
+Load a font in `comp.setup` (`ImGui::GetIO().Fonts->AddFontFromFileTTF(path, 0.f)`) and draw with it; the built-in one is a pixel font.
+
+Easy to get wrong:
+
+- Never multiply `ImGui::GetStyle().Alpha` and divide it back: the drift survives in a playing context and not in a seek one, so `verify` fails. Use `PushStyleVar(ImGuiStyleVar_Alpha, ...)` / `PopStyleVar()`.
+- Draw-list colours ignore style alpha; apply it to the colour yourself.
+- `frame` renders one frame in a fresh context, so auto-sizing child windows come out clipped. `render --images` or the last frame of a `strip` lets the layout settle.
 
 ## The shape
 
@@ -89,7 +114,7 @@ The `Encoder` is a small interface (`begin(width, height, fps, audio)`, `frame(p
 
 Linux has no system encoder that is always there, and GStreamer would be a link dependency on every host, so Linux shells out to `ffmpeg` and says so clearly when it is missing.
 The tool is for desktops (macOS, Linux, Windows), where an agent drives it from a shell; there are no phone encoders or footage decoders, and none are planned.
-Nothing is linked for the video target unless the host links `imshell::video`; the Apple encoder needs `AVFoundation`, `CoreVideo` and `CoreMedia`, which the system provides.
+Nothing is linked for the video target unless the host links `imshell::video`; the Apple encoder needs `AVFoundation`, `CoreVideo` and `CoreMedia`, which the system provides. A host that only renders can configure imshell with `-DIMSHELL_FILE_DIALOGS=OFF`: the file dialogs (and the nativefiledialog-extended package) are left out, and a dialog never opens.
 
 ## Sound
 
@@ -149,7 +174,7 @@ Captions (`video_captions.hpp`, header only): `ParseCaptions` reads WebVTT or SR
 It draws no window, so `inspect` does not see it; check it with `frame` at a few cue times.
 Audio visualizers (`video_audio_viz.hpp`, header only): `AudioAnalysis(comp)` mixes the composition's sound once (`RenderAudio`, from frame 0) and answers for any time: `level(t)` (rms, 0..1 over -60 to 0 dBFS), `bands(t, out, release)` (log-spaced 40 Hz to 16 kHz from a 2048 sample Hann FFT, the loudest bin per band; `release` is a decay over the last six 20 ms windows, which keeps it a pure function of `t`) and `waveform(t, span, out)`; `DrawBars` and `DrawWave` draw them.
 Build it from the composition before its `draw` is assigned, and ask it with `f.time()`; with `--draft`/`--scale` it still holds, as it does not depend on the size.
-Footage (`video_footage.hpp`, `footage.cpp`): `Footage clip(path, comp.fps, maxWidth)` reads a video through the `ffmpeg` binary (`ProbeVideo` takes its size, rate and length from `ffmpeg -i`, so no ffprobe; a clip rotated by metadata is read upright) and `clip.Draw(drawList, t, pos, size, Fit, tint, rounding)` draws the picture `t` seconds into the clip (`Fit::Cover`, `Contain` or `Stretch`); `clip.pixels(t)` gives the rgba.
+Footage (`video_footage.hpp`, `footage.cpp`): `Footage clip(path, comp.fps, maxWidth)` reads a video through the `ffmpeg` binary (`ProbeVideo` takes its size, rate and length from `ffmpeg -i`, so no ffprobe; a clip rotated by metadata is read upright) and `clip.Draw(drawList, t, pos, size, Fit, tint, rounding, crop)` draws the picture `t` seconds into the clip (`Fit::Cover`, `Contain` or `Stretch`, applied to `crop`, the part to show as left, top, right, bottom fractions); `clip.pixels(t)` gives the rgba. A png, jpeg, bmp or tga path is a one-frame footage decoded in process (no ffmpeg, no process per picture): use it for logos and screenshots.
 The picture is a pure function of `t`: frame `n = floor(t * fps)` is read on from the running decoder when it is next (or up to 30 ahead), and a seek restarts ffmpeg at `n / fps` (`-ss` before `-i`, decoded and trimmed to the frame), which the tests show gives the same pixels as playing to it; before 0 is the first frame and past the end the last is held.
 One texture per ImGui context is kept (each renderer has its own), as an `ImTextureData` the backend uploads from its `Updates` list (not `UpdateRect`: the three backends read `Updates`); a context created at a freed one's address is detected by asking it for the texture.
 The footage must outlive every render that draws it, a decoder runs on whichever thread asks (under a lock), and it needs the ffmpeg binary on the rendering machine. The clip's sound is an `AudioClip` with the same path (`ffmpeg` and the platform decoders both read the audio of a video file).
@@ -160,6 +185,76 @@ GPU fragment shaders are not offered. `Verify` on Apple now plays through the sa
 `Frames(comp, options, fn)` plays a range in order and hands each frame to `fn`: the building block of the checks, and of anything that wants the pixels (image sequences, thumbnails).
 The contact sheet labels are digits only (a 3x5 bitmap font): the frame number is the only text it needs.
 `skills/imshell-video/SKILL.md` is the working method for an agent (plan first, no template leftovers, the loop above, motion and sound rules).
+
+
+## Performance
+
+`<tool> bench [RANGE] [--runs 3] [--json]` times a draw-only pass (draw, rasterize, read back) and a full render to mp4, best of the runs, plus peak memory.
+`examples/video/bench.cpp` (`imshell_video_bench ui|table|effects bench`) holds three 1080p30, 10 s scenes drawn with ordinary widgets.
+
+Measured on an Apple M4 (macOS, Metal and AVAssetWriter, Release):
+
+| scene | draw only | render to mp4 | real time | peak memory |
+|---|---|---|---|---|
+| `ui`: 24 animated windows | 1.4 ms/frame (696 fps) | 4.5 ms/frame (221 fps) | 7.4x | 295 MB |
+| `table`: 12 x 34 live cells and a plot | 0.8 ms/frame (1206 fps) | 4.5 ms/frame (221 fps) | 7.4x | 68 MB |
+| `effects`: `ui` plus glow, grade, vignette, grain | 32 ms/frame (31 fps) | 32 ms/frame (31 fps) | 1.0x | 221 MB |
+
+The CPU effects run on all cores (rows and pixel ranges split across threads), which is exact: the output is byte-identical to the single-threaded pass.
+
+## Scripts (no compiler)
+
+`imshell-video scene.js <command>` runs a scene written in JavaScript through the same command line as a C++ composition (`timeline`, `frame`, `strip`, `inspect`, `verify`, `render`, `preview`).
+It is one binary with an embedded JavaScript engine (quickjs-ng) and a font (JetBrains Mono), so a video needs no compiler, CMake or package manager.
+Install it with one line, which downloads the release binary for your system and checks its SHA-256:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dunkbing/imshell/main/scripts/install-video.sh | sh      # macOS arm64, Linux x64
+irm https://raw.githubusercontent.com/dunkbing/imshell/main/scripts/install-video.ps1 | iex             # Windows (PowerShell)
+```
+
+Or build it with `-DIMSHELL_VIDEO_JS=ON` (default off; quickjs-ng is fetched at a pinned tag; `-DIMSHELL_FETCH_GLFW=ON` links glfw statically so the binary runs on other machines).
+`imshell-video api` prints everything a scene can call, and `examples/video/script/scene.js` is the starter.
+A tag `video-vX.Y` runs `.github/workflows/video-release.yml`, which builds macOS arm64, Windows x64 and (experimental, untested) Linux x64 and publishes the archives with a `SHA256SUMS`.
+
+```js
+video({
+  width: 1280, height: 720, fps: 30, frames: 120,
+  draw(f) {
+    layer('back');
+    rect(0, 0, f.width, f.height, '#0e1220');
+    text('Hello', 100, 100 + springIn(f.position, f.fps, 40, 0, 6, 30), 96, rgba(255, 255, 255, interpolate(f.position, [6, 20], [0, 1], 'out')));
+  },
+});
+```
+
+It has the drawing calls, motion helpers, ImGui windows with real widgets, scenes with dissolves, audio and post effects (as data: the filters run natively, never per pixel in the script).
+A thrown error prints its message and `file:line:col` stack and exits 1; a frame never renders blank because a script failed.
+A frame must depend only on its number: `Math.random` is reseeded from the frame and `Date.now()` is 0, and a global that changes between frames is the script version of a `static`, which `verify` catches.
+Rendering runs at the same speed as the C++ path (the same 120-frame 720p scene renders in 0.38 s either way on an M4), because drawing and encoding are native; what a script removes is the toolchain.
+Not in the script front end: custom ImGui calls beyond the widgets above.
+Colours are `rgba(r, g, b, a)`, `'#rrggbb'` (also `#rgb`, `#rrggbbaa`) or CSS-style `'rgba(255, 255, 255, 0.3)'`; any other string is an error naming it.
+Scenes crossfade (the one leaving stays opaque while the next fades in over it); `crossfade: false` on a scene fades both, which dips dark at the middle.
+`gradientRect`, `shadow` (soft, from stacked rounded rects) and `clip` (cuts what a callback draws, e.g. an image panning in a frame) cover the common looks; `--set key=value` on any command becomes `args.key`, so one script renders many videos (`render --set name=Ada -o ada.mp4`).
+
+`meshRect(x, y, w, h, tl, tr, br, bl)` fills a rect with a colour in each corner, `glow(x, y, r, color)` is a soft round light that fades to nothing at `r`, and `triangle(x1, y1, x2, y2, x3, y3, color)` fills a triangle in either winding.
+Stack a mesh and a few moving glows for an aurora background, and two triangles make a pointer.
+`path(d, { x, y, scale, color, width, widths, trim, jitter, seed })` strokes an SVG path's data (`M L H V C S Q T Z`, absolute or relative; arcs are refused) with round caps and joins.
+`x`, `y` and `scale` place the path's own units on the frame (a 109 unit viewBox at scale 6 is 654 px); `width` and `widths` are output pixels.
+`trim: [from, to]` draws that part of the arc length, so animating `to` reveals a stroke; `widths: [a, b, c]` tapers along the whole path (it does not move with the trim), and `jitter` (0..1) with a `seed` wobbles width and line smoothly and deterministically.
+`pathAt(d, t, { x, y, scale })` returns `{ x, y, tx, ty, angle }` at fraction `t` of the arc length (a brush tip following the reveal) and `pathLength(d, { scale })` the length in pixels.
+A path is flattened once per (data, scale) into points a few pixels apart, a function of those two alone, so a played frame and a sought one draw the same pixels.
+A stroke is made of overlapping round pieces, so use opaque colours.
+`fonts: { body: 'a.ttf', bold: 'b.ttf' }` in `video({ ... })` names more fonts beside the default `font`; `text(s, x, y, size, color, { font: 'bold' })` and `measure(s, size, { font })` pick one, and an unknown name is an error.
+Fonts are read as the frames need them (glyphs are baked on first use), so a CJK font of several MB costs a few milliseconds the first time a glyph appears, nothing after.
+`ruby(base, ruby, x, y, size, color, { rubySize, gap, font, rubyFont })` draws furigana centred over the base text (or the base centred under a wider ruby), with `y` the top of the base line, and returns the `[width, height]` of the base.
+`--data file.json` on any command makes the parsed file the global `data` (`{}` without it), so a template does not need its data concatenated into the script.
+The post effect `{ effect: 'multiply', image: 'paper.png', opacity: 0.6, fit: 'cover' | 'stretch' | 'tile' }` multiplies the finished frame by a picture (paper, grain, a vignette), mixed by the opacity and the picture's own alpha: white leaves the frame alone, dark darkens it.
+It is a CPU pass like the other effects, under 1 ms per 1080x1920 frame in every fit, and identical on every machine.
+`onion -n 8` lays frames of a range over each other on their median background, so a movement's path and easing show in one picture.
+`silentAudio: true` (or `render --silent-audio`) writes a silent stereo AAC track when a scene has no sound: an App Store preview is refused without one.
+`verify` ignores a one level (1/255) difference per channel, which is the GPU rounding a few edge pixels between a long-running context and a fresh one, and reports the largest difference of any pixels beyond that.
+Known: on a 768-frame portrait scene the last frame differed by up to 28/255 in about 26 pixels between playing and seeking; smaller scenes do not reproduce it and the cause is not found.
 
 ## Order of work
 

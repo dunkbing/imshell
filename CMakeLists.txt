@@ -1,6 +1,24 @@
 cmake_minimum_required(VERSION 3.23)
 project(imshell LANGUAGES CXX)
 
+# glfw is the window layer on macOS and Windows: use an installed one (vcpkg, brew), else fetch it,
+# so a render-only project needs no package manager
+option(IMSHELL_FETCH_GLFW "always build glfw from source (static), ignoring an installed one: for a binary that is handed to other machines" OFF)
+macro(imshell_find_glfw)
+    if(NOT IMSHELL_FETCH_GLFW)
+        find_package(glfw3 CONFIG QUIET)
+    endif()
+    if(NOT TARGET glfw AND NOT TARGET glfw3::glfw)
+        include(FetchContent)
+        set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+        set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+        set(GLFW_INSTALL OFF CACHE BOOL "" FORCE)
+        FetchContent_Declare(imshell_glfw GIT_REPOSITORY https://github.com/glfw/glfw.git GIT_TAG 3.4 GIT_SHALLOW TRUE)
+        FetchContent_MakeAvailable(imshell_glfw)
+    endif()
+endmacro()
+
 # dear imgui and the libraries on it are submodules in external/ (git submodule update --init
 # --recursive); a host may set these to its own copies. the host still compiles imgui core once,
 # from IMSHELL_IMGUI_DIR: a second copy of imgui's statics would silently split the context
@@ -94,6 +112,10 @@ else()
     set(IMSHELL_MOTION_SOURCES src/animation.cpp src/motion_none.cpp)
 endif()
 
+# WinUI 3 on windows (imshell/winui.hpp): the native controls in WinUI, and what a host's own WinUI views
+# use. fetches nuget packages at configure time; at run time needs the Windows App Runtime installed
+option(IMSHELL_WINUI "native views and controls in WinUI 3 on windows" OFF)
+
 # native controls (imshell/native_controls.hpp): the os's switch, segmented control and pop-up through
 # NativeView on apple and linux (gtk); imshell's own widgets elsewhere until a platform has a backend
 target_sources(imshell PRIVATE src/native_controls.cpp)
@@ -102,6 +124,11 @@ if(APPLE)
     set_source_files_properties(src/apple/native_controls.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
 elseif(UNIX AND NOT ANDROID AND NOT EMSCRIPTEN)
     target_sources(imshell PRIVATE src/linux/native_controls.cpp)
+elseif(WIN32 AND IMSHELL_WINUI)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ImShellWinUI.cmake)
+    imshell_winui(imshell)
+    target_compile_definitions(imshell PUBLIC IMSHELL_WINUI=1)
+    target_sources(imshell PRIVATE src/windows/winui.cpp src/windows/native_controls.cpp)
 else()
     target_sources(imshell PRIVATE src/native_controls_none.cpp)
 endif()
@@ -191,6 +218,22 @@ elseif(WIN32) # direct3d 11 offscreen (warp with no gpu), ffmpeg encodes
 endif()
 if(TARGET imshell_video)
     target_sources(imshell_video PRIVATE src/video/cli.cpp src/video/check.cpp src/video/footage.cpp) # the command line and the checks, over the public api only
+    # imshell-video: the command line over a scene written in JavaScript (quickjs-ng, fetched at a pinned tag), so a video needs no compiler
+    option(IMSHELL_VIDEO_JS "build imshell-video, which runs a scene.js through the video command line" OFF)
+    if(IMSHELL_VIDEO_JS)
+        include(FetchContent)
+        include(cmake/ImShellEmbed.cmake)
+        FetchContent_Declare(imshell_quickjs GIT_REPOSITORY https://github.com/quickjs-ng/quickjs.git GIT_TAG v0.9.0 GIT_SHALLOW TRUE)
+        FetchContent_GetProperties(imshell_quickjs)
+        if(NOT imshell_quickjs_POPULATED)
+            FetchContent_Populate(imshell_quickjs)
+            add_subdirectory(${imshell_quickjs_SOURCE_DIR} ${imshell_quickjs_BINARY_DIR} EXCLUDE_FROM_ALL)
+        endif()
+        imshell_embed_fonts(${CMAKE_CURRENT_SOURCE_DIR}/assets/video-fonts)
+        file(GLOB IMSHELL_VIDEO_IMGUI ${IMSHELL_IMGUI_DIR}/imgui*.cpp)
+        add_executable(imshell-video src/video/js_main.cpp src/video/js.cpp src/video/svg_path.cpp ${EMBEDDED_FONTS_FILE} ${IMSHELL_VIDEO_IMGUI})
+        target_link_libraries(imshell-video PRIVATE imshell_video qjs)
+    endif()
 endif()
 
 # optional node editor (imshell/node_editor.hpp): imgui-node-editor, themed
@@ -230,7 +273,7 @@ elseif(IOS)
         "-framework QuartzCore" "-framework Foundation" "-framework UniformTypeIdentifiers"
         "-framework UserNotifications")
 elseif(APPLE)
-    find_package(glfw3 CONFIG REQUIRED)
+    imshell_find_glfw()
     target_sources(imshell PRIVATE
         src/macos/app.mm
         src/macos/metal_backend.mm
@@ -255,7 +298,7 @@ elseif(APPLE)
         "-framework ImageIO" "-framework CoreGraphics" "-framework UniformTypeIdentifiers"
         "-framework UserNotifications")
 elseif(WIN32)
-    find_package(glfw3 CONFIG REQUIRED)
+    imshell_find_glfw()
     target_sources(imshell PRIVATE
         src/windows/app.cpp
         src/windows/clipboard.cpp
@@ -305,11 +348,17 @@ elseif(UNIX)
     target_link_libraries(imshell PUBLIC PkgConfig::IMSHELL_GTK4 PkgConfig::IMSHELL_EPOXY)
 endif()
 
-# desktop file dialogs: native file dialog extended (vcpkg nativefiledialog-extended)
+# desktop file dialogs: native file dialog extended (vcpkg nativefiledialog-extended). a host that only
+# renders (video tools) can turn them off and not need the package: dialogs then never open
+option(IMSHELL_FILE_DIALOGS "desktop file dialogs through nativefiledialog-extended" ON)
 if(NOT IOS AND NOT ANDROID AND NOT EMSCRIPTEN)
-    find_package(nfd CONFIG REQUIRED)
-    target_sources(imshell PRIVATE src/file_dialog_nfd.cpp)
-    target_link_libraries(imshell PUBLIC nfd::nfd)
+    if(IMSHELL_FILE_DIALOGS)
+        find_package(nfd CONFIG REQUIRED)
+        target_sources(imshell PRIVATE src/file_dialog_nfd.cpp)
+        target_link_libraries(imshell PUBLIC nfd::nfd)
+    else()
+        target_sources(imshell PRIVATE src/file_dialog_none.cpp)
+    endif()
 endif()
 
 # auto-update (imshell/updater.hpp). sparkle (macos) and winsparkle (windows) are downloaded at
@@ -387,6 +436,11 @@ if(IMSHELL_BUILD_EXAMPLES AND NOT IOS)
         set_source_files_properties(examples/hello/native_macos.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
     elseif(WIN32)
         add_executable(imshell_hello examples/hello/main.cpp examples/hello/native_windows.cpp ${IMSHELL_IMGUI_CORE})
+        target_link_libraries(imshell_hello PRIVATE comctl32)
+        if(IMSHELL_WINUI) # the native views in WinUI 3 (see IMSHELL_WINUI above)
+            imshell_winui(imshell_hello)
+            imshell_winui_runtime(imshell_hello)
+        endif()
     else()
         add_executable(imshell_hello examples/hello/main.cpp examples/hello/native_linux.cpp ${IMSHELL_IMGUI_CORE})
     endif()
@@ -394,11 +448,22 @@ if(IMSHELL_BUILD_EXAMPLES AND NOT IOS)
     if(TARGET imshell_video)
         add_executable(imshell_video_demo examples/video/main.cpp ${IMSHELL_IMGUI_CORE})
         target_link_libraries(imshell_video_demo PRIVATE imshell_video)
+        add_executable(imshell_video_bench examples/video/bench.cpp ${IMSHELL_IMGUI_CORE})
+        target_link_libraries(imshell_video_bench PRIVATE imshell_video)
+        if(NOT ANDROID AND NOT EMSCRIPTEN) # the README's pictures: the gallery drawn offscreen
+            add_executable(imshell_screenshots examples/screenshots/main.cpp ${IMSHELL_IMGUI_CORE})
+            target_link_libraries(imshell_screenshots PRIVATE imshell_video imshell_components imshell_editor)
+            add_executable(imshell_intro examples/intro/main.cpp ${IMSHELL_IMGUI_CORE})
+            target_link_libraries(imshell_intro PRIVATE imshell_video imshell_components imshell_editor)
+        endif()
     endif()
     # the components gallery; on the web it is the site's demo
     if(NOT ANDROID)
         add_executable(imshell_gallery examples/gallery/main.cpp ${IMSHELL_IMGUI_CORE})
         target_link_libraries(imshell_gallery PRIVATE imshell_components imshell_editor)
+        if(WIN32 AND IMSHELL_WINUI)
+            imshell_winui_runtime(imshell_gallery)
+        endif()
         if(EMSCRIPTEN)
             set_target_properties(imshell_gallery PROPERTIES SUFFIX .html)
             target_link_options(imshell_gallery PRIVATE --shell-file ${CMAKE_CURRENT_SOURCE_DIR}/examples/web_shell.html)
@@ -435,6 +500,30 @@ if(IMSHELL_BUILD_TESTS)
         target_link_libraries(imshell_video_generic_test PRIVATE mfplat mfreadwrite mfuuid ole32)
     endif()
     add_test(NAME imshell_video_generic_test COMMAND imshell_video_generic_test)
+    if(TARGET imshell-video)
+    set(JS_TESTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/video_js)
+    add_test(NAME imshell_video_js_inspect COMMAND imshell-video ${JS_TESTS}/ok.js inspect all)
+    add_test(NAME imshell_video_js_deterministic COMMAND imshell-video ${JS_TESTS}/ok.js verify)
+    # a script that throws, or never calls video(), must fail loudly (exit 1), not render a blank frame
+    add_test(NAME imshell_video_js_throws COMMAND imshell-video ${JS_TESTS}/throws.js verify)
+    add_test(NAME imshell_video_js_no_video COMMAND imshell-video ${JS_TESTS}/none.js timeline)
+    set_tests_properties(imshell_video_js_throws PROPERTIES PASS_REGULAR_EXPRESSION "boom at frame 2")
+    set_tests_properties(imshell_video_js_no_video PROPERTIES WILL_FAIL TRUE)
+    add_test(NAME imshell_video_js_onion COMMAND imshell-video ${JS_TESTS}/ok.js onion -n 4 -o ${CMAKE_CURRENT_BINARY_DIR}/onion_test.png)
+    # an unknown colour string is an error naming it, not an opaque white rectangle
+    add_test(NAME imshell_video_js_bad_colour COMMAND imshell-video ${JS_TESTS}/badcolour.js verify)
+    set_tests_properties(imshell_video_js_bad_colour PROPERTIES PASS_REGULAR_EXPRESSION "not a colour: .chartreuse.")
+    add_test(NAME imshell_video_js_path COMMAND imshell-video ${JS_TESTS}/path.js verify)
+    add_test(NAME imshell_video_js_path_arc COMMAND imshell-video ${JS_TESTS}/patharc.js verify)
+    set_tests_properties(imshell_video_js_path_arc PROPERTIES PASS_REGULAR_EXPRESSION "arcs .A, a. are not supported")
+    add_test(NAME imshell_video_js_text COMMAND imshell-video ${JS_TESTS}/text.js verify --set font=${CMAKE_CURRENT_SOURCE_DIR}/assets/video-fonts/JetBrainsMono-Medium.ttf --data ${JS_TESTS}/data.json)
+    add_test(NAME imshell_video_js_unknown_font COMMAND imshell-video ${JS_TESTS}/nofont.js verify)
+    set_tests_properties(imshell_video_js_unknown_font PROPERTIES PASS_REGULAR_EXPRESSION "no font named 'missing'")
+    add_test(NAME imshell_video_js_multiply COMMAND imshell-video ${JS_TESTS}/multiply.js verify --set paper=${JS_TESTS}/paper.png)
+    add_test(NAME imshell_video_js_primitives COMMAND imshell-video ${JS_TESTS}/primitives.js verify)
+    add_test(NAME imshell_video_js_multiply_no_image COMMAND imshell-video ${JS_TESTS}/multiplynoimage.js timeline)
+    set_tests_properties(imshell_video_js_multiply_no_image PROPERTIES PASS_REGULAR_EXPRESSION "needs image" WILL_FAIL FALSE)
+    endif()
     if(TARGET imshell_video)
         add_executable(imshell_video_render_test tests/video_render_test.cpp ${IMSHELL_TEST_IMGUI})
         target_include_directories(imshell_video_render_test PRIVATE include ${IMSHELL_IMGUI_DIR})
