@@ -99,6 +99,69 @@ namespace imshell::video {
         });
     }
 
+    // multiplies the frame by a texture (paper, grain, a vignette picture): the frame times the texture, mixed in by `opacity` (0..1) and
+    // by the texture's own alpha, so white leaves it alone and dark darkens. `fit` 0 = cover (keeps the aspect, crops), 1 = stretch,
+    // 2 = tile at the texture's size. sampled bilinearly; the same texture and frame give the same pixels on every machine
+    inline void Multiply(Image& image, const Image& texture, float opacity = 1.f, int fit = 0) {
+        if (texture.width <= 0 || texture.height <= 0 || image.width <= 0 || image.height <= 0) {
+            return;
+        }
+        const float tw = static_cast<float>(texture.width), th = static_cast<float>(texture.height);
+        float sx = tw / static_cast<float>(image.width), sy = th / static_cast<float>(image.height); // texels per pixel
+        float ox = 0.f, oy = 0.f;
+        if (fit == 0) {
+            const float s = std::min(sx, sy);
+            ox = (tw - s * static_cast<float>(image.width)) * 0.5f;
+            oy = (th - s * static_cast<float>(image.height)) * 0.5f;
+            sx = sy = s;
+        } else if (fit == 2) {
+            sx = sy = 1.f;
+        }
+        // the sampling is separable: which two texels and how much of each, per column and per row, worked out once
+        struct Tap {
+            int a, b;
+            float f;
+        };
+        auto taps = [&](int count, float scale, float origin, int size) {
+            std::vector<Tap> out(static_cast<size_t>(count));
+            for (int i = 0; i < count; ++i) {
+                const float u = origin + (static_cast<float>(i) + 0.5f) * scale - 0.5f;
+                const int i0 = static_cast<int>(std::floor(u));
+                const float f = u - static_cast<float>(i0);
+                auto wrap = [&](int t) { return fit == 2 ? ((t % size) + size) % size : std::clamp(t, 0, size - 1); };
+                out[static_cast<size_t>(i)] = {wrap(i0), wrap(i0 + 1), f};
+            }
+            return out;
+        };
+        const std::vector<Tap> cols = taps(image.width, sx, ox, texture.width), rows = taps(image.height, sy, oy, texture.height);
+        const unsigned char* tex = texture.rgba.data();
+        const int stride = texture.width * 4;
+        const float k0 = std::clamp(opacity, 0.f, 1.f) / 255.f;
+        effects_detail::parallelFor(image.height, [&](int firstRow, int lastRow) {
+          for (int y = firstRow; y < lastRow; ++y) {
+            const Tap r = rows[static_cast<size_t>(y)];
+            const unsigned char* top = tex + static_cast<size_t>(r.a) * stride;
+            const unsigned char* bottom = tex + static_cast<size_t>(r.b) * stride;
+            unsigned char* p = &image.rgba[static_cast<size_t>(y) * image.width * 4];
+            for (int x = 0; x < image.width; ++x, p += 4) {
+                const Tap c = cols[static_cast<size_t>(x)];
+                const unsigned char* t00 = top + c.a * 4;
+                const unsigned char* t10 = top + c.b * 4;
+                const unsigned char* t01 = bottom + c.a * 4;
+                const unsigned char* t11 = bottom + c.b * 4;
+                float m[4];
+                for (int ch = 0; ch < 4; ++ch) {
+                    m[ch] = (t00[ch] * (1.f - c.f) + t10[ch] * c.f) * (1.f - r.f) + (t01[ch] * (1.f - c.f) + t11[ch] * c.f) * r.f;
+                }
+                const float k = k0 * m[3];
+                for (int ch = 0; ch < 3; ++ch) {
+                    p[ch] = effects_detail::clamp8(p[ch] * (1.f - k + k * m[ch] / 255.f));
+                }
+            }
+          }
+        });
+    }
+
     // film grain: noise of `amount` (0..1 of full scale) from a hash of the pixel and `seed`, so the same seed gives the same grain.
     // pass the frame index as the seed for grain that moves, a constant for grain that sits still
     inline void Grain(Image& image, float amount = 0.05f, uint32_t seed = 0) {

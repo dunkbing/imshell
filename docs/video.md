@@ -236,6 +236,18 @@ Not in the script front end: custom ImGui calls beyond the widgets above.
 Colours are `rgba(r, g, b, a)`, `'#rrggbb'` (also `#rgb`, `#rrggbbaa`) or CSS-style `'rgba(255, 255, 255, 0.3)'`; any other string is an error naming it.
 Scenes crossfade (the one leaving stays opaque while the next fades in over it); `crossfade: false` on a scene fades both, which dips dark at the middle.
 `gradientRect`, `shadow` (soft, from stacked rounded rects) and `clip` (cuts what a callback draws, e.g. an image panning in a frame) cover the common looks; `--set key=value` on any command becomes `args.key`, so one script renders many videos (`render --set name=Ada -o ada.mp4`).
+`path(d, { x, y, scale, color, width, widths, trim, jitter, seed })` strokes an SVG path's data (`M L H V C S Q T Z`, absolute or relative; arcs are refused) with round caps and joins.
+`x`, `y` and `scale` place the path's own units on the frame (a 109 unit viewBox at scale 6 is 654 px); `width` and `widths` are output pixels.
+`trim: [from, to]` draws that part of the arc length, so animating `to` reveals a stroke; `widths: [a, b, c]` tapers along the whole path (it does not move with the trim), and `jitter` (0..1) with a `seed` wobbles width and line smoothly and deterministically.
+`pathAt(d, t, { x, y, scale })` returns `{ x, y, tx, ty, angle }` at fraction `t` of the arc length (a brush tip following the reveal) and `pathLength(d, { scale })` the length in pixels.
+A path is flattened once per (data, scale) into points a few pixels apart, a function of those two alone, so a played frame and a sought one draw the same pixels.
+A stroke is made of overlapping round pieces, so use opaque colours.
+`fonts: { body: 'a.ttf', bold: 'b.ttf' }` in `video({ ... })` names more fonts beside the default `font`; `text(s, x, y, size, color, { font: 'bold' })` and `measure(s, size, { font })` pick one, and an unknown name is an error.
+Fonts are read as the frames need them (glyphs are baked on first use), so a CJK font of several MB costs a few milliseconds the first time a glyph appears, nothing after.
+`ruby(base, ruby, x, y, size, color, { rubySize, gap, font, rubyFont })` draws furigana centred over the base text (or the base centred under a wider ruby), with `y` the top of the base line, and returns the `[width, height]` of the base.
+`--data file.json` on any command makes the parsed file the global `data` (`{}` without it), so a template does not need its data concatenated into the script.
+The post effect `{ effect: 'multiply', image: 'paper.png', opacity: 0.6, fit: 'cover' | 'stretch' | 'tile' }` multiplies the finished frame by a picture (paper, grain, a vignette), mixed by the opacity and the picture's own alpha: white leaves the frame alone, dark darkens it.
+It is a CPU pass like the other effects, under 1 ms per 1080x1920 frame in every fit, and identical on every machine.
 `onion -n 8` lays frames of a range over each other on their median background, so a movement's path and easing show in one picture.
 `silentAudio: true` (or `render --silent-audio`) writes a silent stereo AAC track when a scene has no sound: an App Store preview is refused without one.
 `verify` ignores a one level (1/255) difference per channel, which is the GPU rounding a few edge pixels between a long-running context and a fresh one, and reports the largest difference of any pixels beyond that.
