@@ -73,6 +73,21 @@ namespace {
             ime::backspace(ime::codepoints(d.text.substr(start, end - start)));
     }
 
+    // what the input method is doing, for the app's trace: said when the composition starts or ends, not on every update
+    void noteState(const char* via) {
+        static bool was = false;
+        const bool now = ime::composing();
+        if (now != was) {
+            was = now;
+            imshell::detail::inputNote("ime.state", std::string("marked=") + (now ? "true" : "false") + " len=" +
+                                                       std::to_string(ime::text().size()) + " via=" + via);
+        }
+    }
+    std::string inputSourceId() {
+        NSString* id = NSTextInputContext.currentInputContext.selectedKeyboardInputSource;
+        return id ? std::string(id.UTF8String) : std::string("-");
+    }
+
     void addMethod(Class c, SEL sel, id block) {
         Method m = class_getInstanceMethod(c, sel);
         class_replaceMethod(c, sel, imp_implementationWithBlock(block), method_getTypeEncoding(m));
@@ -118,6 +133,11 @@ namespace imshell::detail {
           }
           passedBack = false;
           [self interpretKeyEvents:@[ event ]];
+          if (const auto code = event.keyCode; code == 36 || code == 76) { // return, keypad enter
+              imshell::detail::inputNote("ime.enter", std::string(passedBack ? "handed-back" : "taken-by-ime") +
+                                                         " marked_len=" + std::to_string(ime::text().size()) + " source=" + inputSourceId());
+          }
+          noteState("key");
           if (!passedBack)
               return;
           if (ime::composing()) {
@@ -128,6 +148,23 @@ namespace imshell::detail {
           glfwKeyDown(self, @selector(keyDown:), event);
           skipIme = false;
         });
+        // the window losing the key ends a composition the input method may not end itself: a marked text left set
+        // makes it take the next return as its own. gaining it says which input source is on
+        [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification object:nil queue:nil
+                                                    usingBlock:^(NSNotification* n) {
+                                                      if (n.object != gView.window) return;
+                                                      imshell::detail::inputNote("focus", "lost marked=" + std::string(ime::composing() ? "true" : "false"));
+                                                      if (ime::composing()) {
+                                                          ime::forget();
+                                                          [gView.inputContext discardMarkedText];
+                                                          noteState("focus-lost");
+                                                      }
+                                                    }];
+        [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:nil
+                                                    usingBlock:^(NSNotification* n) {
+                                                      if (n.object != gView.window) return;
+                                                      imshell::detail::inputNote("focus", "gained source=" + inputSourceId());
+                                                    }];
         // a click can move the caret: the composition ends where it is, before the next update
         // would edit at the new place
         [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown |
@@ -146,11 +183,13 @@ namespace imshell::detail {
                                      utf8(string).c_str(), (long)replacement.location, (long)replacement.length);
                     replaceBeforeCaret(replacement);
                     ime::compose(utf8(string));
+                    noteState("setMarked");
                   });
         addMethod(c, @selector(unmarkText), ^(NSView*) {
           if (ime::trace())
               std::fprintf(stderr, "ime: unmarkText\n");
           ime::commit(std::string(ime::text()));
+          noteState("unmark");
         });
         addMethod(c, @selector(insertText:replacementRange:), ^(NSView*, id string, NSRange replacement) {
           std::string text = utf8(string);
@@ -174,6 +213,7 @@ namespace imshell::detail {
           }
           replaceBeforeCaret(replacement);
           ime::commit(clean);
+          noteState("insert");
         });
         addMethod(c, @selector(hasMarkedText), ^BOOL(NSView*) {
           return ime::composing();
@@ -218,6 +258,7 @@ namespace imshell::detail {
         if (ime::composing() && !GImGui->PlatformImeData.WantTextInput) {
             [gView.inputContext discardMarkedText];
             ime::forget();
+            noteState("field-gone");
         }
         // a password field takes the keys from other apps (key loggers), as the system's own do:
         // only while it is active and the app is in front, since the hold is system-wide
