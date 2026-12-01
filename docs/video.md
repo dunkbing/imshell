@@ -236,6 +236,9 @@ Not in the script front end: custom ImGui calls beyond the widgets above.
 Colours are `rgba(r, g, b, a)`, `'#rrggbb'` (also `#rgb`, `#rrggbbaa`) or CSS-style `'rgba(255, 255, 255, 0.3)'`; any other string is an error naming it.
 Scenes crossfade (the one leaving stays opaque while the next fades in over it); `crossfade: false` on a scene fades both, which dips dark at the middle.
 `gradientRect`, `shadow` (soft, from stacked rounded rects) and `clip` (cuts what a callback draws, e.g. an image panning in a frame) cover the common looks; `--set key=value` on any command becomes `args.key`, so one script renders many videos (`render --set name=Ada -o ada.mp4`).
+
+`meshRect(x, y, w, h, tl, tr, br, bl)` fills a rect with a colour in each corner, `glow(x, y, r, color)` is a soft round light that fades to nothing at `r`, and `triangle(x1, y1, x2, y2, x3, y3, color)` fills a triangle in either winding.
+Stack a mesh and a few moving glows for an aurora background, and two triangles make a pointer.
 `path(d, { x, y, scale, color, width, widths, trim, jitter, seed })` strokes an SVG path's data (`M L H V C S Q T Z`, absolute or relative; arcs are refused) with round caps and joins.
 `x`, `y` and `scale` place the path's own units on the frame (a 109 unit viewBox at scale 6 is 654 px); `width` and `widths` are output pixels.
 `trim: [from, to]` draws that part of the arc length, so animating `to` reveals a stroke; `widths: [a, b, c]` tapers along the whole path (it does not move with the trim), and `jitter` (0..1) with a `seed` wobbles width and line smoothly and deterministically.

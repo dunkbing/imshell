@@ -347,6 +347,66 @@ namespace imshell::video {
             return JS_UNDEFINED;
         }
 
+        // meshRect(x, y, w, h, topLeft, topRight, bottomRight, bottomLeft): a rect with a colour in each corner (an aurora background)
+        FN(jsMeshRect) {
+            const ImVec2 a(static_cast<float>(num(c, argc, argv, 0)), static_cast<float>(num(c, argc, argv, 1)));
+            const ImVec2 b(static_cast<float>(num(c, argc, argv, 0) + num(c, argc, argv, 2)), static_cast<float>(num(c, argc, argv, 1) + num(c, argc, argv, 3)));
+            list()->AddRectFilledMultiColor(a, b, colour(c, argc, argv, 4), colour(c, argc, argv, 5), colour(c, argc, argv, 6), colour(c, argc, argv, 7));
+            return JS_UNDEFINED;
+        }
+
+        // glow(x, y, r, color): a soft round light, the colour at the centre fading to nothing at r (three rings, so the falloff is not a cone)
+        FN(jsGlow) {
+            const ImVec2 mid(static_cast<float>(num(c, argc, argv, 0)), static_cast<float>(num(c, argc, argv, 1)));
+            const float r = static_cast<float>(num(c, argc, argv, 2));
+            const ImU32 col = colour(c, argc, argv, 3);
+            const uint32_t rgb = col & ~IM_COL32_A_MASK, alpha = col >> IM_COL32_A_SHIFT;
+            constexpr int seg = 48, rings = 3;
+            const float radius[rings] = {r * 0.35f, r * 0.7f, r}, level[rings] = {0.55f, 0.18f, 0.f};
+            ImDrawList* dl = list();
+            dl->PrimReserve(seg * 3 + seg * 6 * (rings - 1), 1 + seg * rings);
+            const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+            dl->PrimWriteVtx(mid, uv, col);
+            for (int k = 0; k < rings; ++k) {
+                const ImU32 ring = rgb | (static_cast<uint32_t>(static_cast<float>(alpha) * level[k] + 0.5f) << IM_COL32_A_SHIFT);
+                for (int i = 0; i < seg; ++i) {
+                    const float t = 6.2831853f * static_cast<float>(i) / static_cast<float>(seg);
+                    dl->PrimWriteVtx(ImVec2(mid.x + std::cos(t) * radius[k], mid.y + std::sin(t) * radius[k]), uv, ring);
+                }
+            }
+            const ImDrawIdx base = static_cast<ImDrawIdx>(dl->_VtxCurrentIdx - (1 + seg * rings));
+            auto at = [&](int k, int i) { return static_cast<ImDrawIdx>(base + 1 + k * seg + (i % seg)); };
+            for (int i = 0; i < seg; ++i) {
+                dl->PrimWriteIdx(base);
+                dl->PrimWriteIdx(at(0, i));
+                dl->PrimWriteIdx(at(0, i + 1));
+            }
+            for (int k = 0; k + 1 < rings; ++k) {
+                for (int i = 0; i < seg; ++i) {
+                    dl->PrimWriteIdx(at(k, i));
+                    dl->PrimWriteIdx(at(k + 1, i));
+                    dl->PrimWriteIdx(at(k + 1, i + 1));
+                    dl->PrimWriteIdx(at(k, i));
+                    dl->PrimWriteIdx(at(k + 1, i + 1));
+                    dl->PrimWriteIdx(at(k, i + 1));
+                }
+            }
+            return JS_UNDEFINED;
+        }
+
+        // triangle(x1, y1, x2, y2, x3, y3, color): filled, either winding (a pointer, an arrowhead)
+        FN(jsTriangle) {
+            ImVec2 p[3];
+            for (int i = 0; i < 3; ++i) {
+                p[i] = ImVec2(static_cast<float>(num(c, argc, argv, i * 2)), static_cast<float>(num(c, argc, argv, i * 2 + 1)));
+            }
+            if ((p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[1].y - p[0].y) * (p[2].x - p[0].x) < 0.f) {
+                std::swap(p[1], p[2]); // anti-aliased fills want clockwise
+            }
+            list()->AddTriangleFilled(p[0], p[1], p[2], colour(c, argc, argv, 6));
+            return JS_UNDEFINED;
+        }
+
         // shadow(x, y, w, h, rounding, blur, color): a soft shadow under a rounded rect, drawn as stacked rounded rects that fade outwards
         FN(jsShadow) {
             constexpr int steps = 14;
@@ -659,6 +719,7 @@ namespace imshell::video {
             "drawing (colours: rgba(r, g, b, a 0..1) or '#rrggbb' / '#rrggbbaa'; the scene's fade scales them):\n"
             "  layer('back'|'front')  rect(x, y, w, h, color, rounding)  strokeRect(x, y, w, h, color, thickness, rounding)  circle(x, y, r, color)\n"
             "  ring(x, y, r, color, thickness)  line(x1, y1, x2, y2, color, thickness)  text(s, x, y, size, color)  measure(s, size) -> [w, h]\n"
+            "  meshRect(x, y, w, h, tl, tr, br, bl) (a colour per corner)  glow(x, y, r, color) (a soft round light)  triangle(x1, y1, x2, y2, x3, y3, color)\n"
             "  gradientRect(x, y, w, h, fromColor, toColor, 'v'|'h')  shadow(x, y, w, h, rounding, blur, color)  clip(x, y, w, h, () => { ... })   // clip cuts what the callback draws, e.g. an image panning in a frame\n"
             "  image(path, x, y, w, h, rounding, mode, videoSeconds, alpha, u0, v0, u1, v1)   png/jpeg (decoded once, cached for the run) or a video frame; alpha 0..1 crossfades two shots; u0..v1 (fractions) crop to a part of the picture, drawn with the rounded corners: a camera zoom\n"
             "  path(d, { x, y, scale, color, width, widths: [a, b, c], trim: [from, to], jitter, seed })   an svg path's stroke (M L H V C S Q T Z, absolute or relative; no arcs), round caps and joins. x, y, scale place its own units; width(s) are output px; trim draws that part of the arc length (0..1) to reveal a stroke; widths taper along the whole path; jitter 0..1 wobbles it, seeded. Use opaque colours\n"
@@ -707,6 +768,9 @@ namespace imshell::video {
         define("strokeRect", jsStrokeRect, 7);
         define("gradientRect", jsGradientRect, 7);
         define("shadow", jsShadow, 7);
+        define("meshRect", jsMeshRect, 8);
+        define("glow", jsGlow, 4);
+        define("triangle", jsTriangle, 7);
         define("clip", jsClip, 5);
         define("circle", jsCircle, 4);
         define("ring", jsRing, 5);
