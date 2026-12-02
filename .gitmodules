@@ -7,7 +7,7 @@
 	url = https://github.com/ocornut/imgui_test_engine.git
 [submodule "external/imgui_rich_md"]
 	path = external/imgui_rich_md
-	url = https://github.com/pthom/imgui_rich_md.git
+	url = https://github.com/dunkbing/imgui_rich_md.git
 [submodule "external/imgui-node-editor"]
 	path = external/imgui-node-editor
 	url = https://github.com/dunkbing/imgui-node-editor.git
