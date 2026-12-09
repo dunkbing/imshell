@@ -21,6 +21,8 @@
 | Tray icon (`tray.hpp`) | menu bar item (`NSStatusItem`) | — | notification area icon (`Shell_NotifyIcon`) | StatusNotifierItem (KDE, GNOME with AppIndicator; stock GNOME shows none, `tray::Available()` is false) | — | — |
 | Auto-update (`IMSHELL_UPDATER`) | Sparkle | — (App Store) | WinSparkle; or staged by the installer and swapped in after exit | AppImage swap, SHA-256 checked | — (the store) | — (reload the page) |
 
+FreeBSD builds the Linux column: the same GTK4 shell, with the system's gtk4 and libepoxy packages.
+
 ## Keyboard shortcuts
 
 On macOS, the key equivalents of GLFW's default menu bar (⌘Q quit, ⌘H hide, ⌘M minimize) are handled by AppKit before a key reaches ImGui, so they work in every imshell app and an app can't take them over. Every other key goes to ImGui.

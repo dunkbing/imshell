@@ -9,7 +9,7 @@
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
-#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__))
+#if (defined(__APPLE__) && !TARGET_OS_IPHONE) || defined(_WIN32) || (defined(__linux__) && !defined(__ANDROID__)) || defined(__FreeBSD__)
 #define IMSHELL_DESKTOP_SHELL 1
 #endif
 
