@@ -41,9 +41,16 @@ namespace imshell::Markdown {
 
         bool smallButton(const std::string& label, const char* id, const std::string& tooltip,
                          const ImVec4& color) {
+            // no fill until hovered; a normal button so the fill has vertical padding
+            const Theme& t = CurrentTheme();
             ImGui::PushStyleColor(ImGuiCol_Text, color);
-            const bool clicked = ImGui::SmallButton(std::format("{}###{}", label, id).c_str());
-            ImGui::PopStyleColor();
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, t.accent);
+            ImGui::PushStyleColor(ImGuiCol_ButtonActive, Pressed(t.accent));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f); // the theme outlines buttons
+            const bool clicked = ImGui::Button(std::format("{}###{}", label, id).c_str());
+            ImGui::PopStyleVar();
+            ImGui::PopStyleColor(4);
             if (!tooltip.empty() && ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", tooltip.c_str());
             return clicked;
