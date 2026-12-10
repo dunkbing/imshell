@@ -580,7 +580,9 @@ namespace imshell {
             float x2 = xAt(lineStart, rangeEnd);
             if (content_[rangeEnd - 1] == '\n')
                 x2 += spaceWidth; // the selection runs past the newline
-            const float y = textOrigin_.y + lineNum * lineHeight_;
+            // the row ends in line spacing under the glyphs: split it so the text sits centred
+            const float gap = (lineHeight_ - ImGui::GetTextLineHeight()) * 0.5f;
+            const float y = textOrigin_.y + lineNum * lineHeight_ - gap;
             drawList->AddRectFilled(ImVec2(x1, y), ImVec2(x2, y + lineHeight_), palette_.selection);
         }
     }
