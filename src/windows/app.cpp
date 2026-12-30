@@ -152,9 +152,10 @@ namespace imshell {
         // layouts over it. the rest of the bar is client area: imgui decides what a click hit
         // and EndTitleBar starts the drag when it hit nothing
         LRESULT hitTest(HWND hwnd, LPARAM lParam) {
-            const POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             RECT rc;
-            GetWindowRect(hwnd, &rc);
+            if (!ScreenToClient(hwnd, &pt) || !GetClientRect(hwnd, &rc))
+                return HTCLIENT;
             const int b = resizeBorder();
             if (!IsZoomed(hwnd)) {
                 const bool left = pt.x < rc.left + b, right = pt.x >= rc.right - b;
@@ -201,6 +202,10 @@ namespace imshell {
             if (!gTitleBar)
                 return CallWindowProcW(gGlfwProc, hwnd, msg, wParam, lParam);
 
+            // dwm would hit-test the hidden system buttons at their own dpi-scaled positions
+            if (msg == WM_NCHITTEST)
+                return hitTest(hwnd, lParam);
+
             LRESULT dwm = 0;
             if (DwmDefWindowProc(hwnd, msg, wParam, lParam, &dwm))
                 return dwm;
@@ -221,8 +226,6 @@ namespace imshell {
                     return 0;
                 }
                 break;
-            case WM_NCHITTEST:
-                return hitTest(hwnd, lParam);
             case WM_NCMOUSEMOVE:
                 gMaxHovered = wParam == HTMAXBUTTON;
                 requestFrames();
